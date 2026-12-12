@@ -38,6 +38,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import rdp_bridge
+from app import exchange
 from app.exchange import ExchangeError, exchange_session
 from app.ssh_bridge import run_ssh_session
 
@@ -94,11 +95,26 @@ async def index() -> JSONResponse:
 
 @app.get("/api/session-meta")
 async def session_meta(token: str) -> JSONResponse:
-    """Info target untuk memilih adapter (tanpa secret)."""
+    """Info target untuk memilih adapter (tanpa secret).
+
+    Sertakan masa berlaku sesi supaya browser bisa menampilkan hit
+    mundur yang nyata dan menyegarkan sesi sebelum batas idle tercapai.
+    """
     try:
         target = await exchange_session(token)
     except ExchangeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+
+    expires_at = 0
+    hard_expires_at = 0
+    try:
+        refreshed = await exchange.refresh_session(token)
+        expires_at = int(refreshed.get("expires_at") or 0)
+        hard_expires_at = int(refreshed.get("hard_expires_at") or 0)
+    except exchange.ExchangeError:
+        # Gagal menyegarkan bukan berarti target tidak ada; halaman tetap
+        # dibuka, tapi hit mundur tetap berjalan dari batas yang diketahui.
+        pass
 
     return JSONResponse(
         {
@@ -107,6 +123,8 @@ async def session_meta(token: str) -> JSONResponse:
             "host": target.host,
             "port": target.port,
             "login_username": target.login_username,
+            "expires_at": expires_at,
+            "hard_expires_at": hard_expires_at,
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -141,6 +159,71 @@ async def rdp_start(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=502)
 
     return JSONResponse({"session_id": session_id})
+
+
+@app.post("/api/session/refresh")
+async def session_refresh(request: Request) -> JSONResponse:
+    """Perpanjang masa hidup idle sesi.
+
+    Dipanggil browser saat halaman sesi mendekati batas idle, supaya user
+    tidak kehilangan sesi di tengah kerja. Batas mutlak token tidak
+    digeser — token bocor tetap punya umur maksimum yang pasti.
+    """
+    token = await _token_from_body(request)
+    if not token:
+        return JSONResponse({"error": "Token sesi tidak diberikan."}, status_code=400)
+
+    try:
+        data = await exchange.refresh_session(token)
+    except exchange.ExchangeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    return JSONResponse(
+        {
+            "expires_at": data.get("expires_at"),
+            "hard_expires_at": data.get("hard_expires_at"),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/session/close")
+async def session_close(request: Request) -> JSONResponse:
+    """Putuskan sesi.
+
+    Minta backend mencabut token sesi (supaya URL sesi tidak bisa dipakai
+    siapa pun lagi) dan tutup sesi RDP di worker (supaya sesi Windows di
+    target ikut mati, bukan menunggu reaper).
+    """
+    token = await _token_from_body(request)
+    if not token:
+        return JSONResponse({"error": "Token sesi tidak diberikan."}, status_code=400)
+
+    revoked = True
+    detail = ""
+    try:
+        await exchange.close_session(token)
+    except exchange.ExchangeError as exc:
+        revoked = False
+        detail = str(exc)
+
+    closed_rdp = await rdp_bridge.close_session_by_token(token)
+
+    return JSONResponse(
+        {"revoked": revoked, "rdp_closed": closed_rdp, "detail": detail},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def _token_from_body(request: Request) -> str:
+    try:
+        body = await request.json()
+    except Exception:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    token = body.get("token", "")
+    return token if isinstance(token, str) else ""
 
 
 @app.get("/session/{token}", response_class=HTMLResponse)

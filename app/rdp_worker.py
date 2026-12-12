@@ -43,7 +43,8 @@ RDP_PORT_DEFAULT = 3389
 VNC_PORT_RANGE = range(5910, 5990)
 DISPLAY_BASE = 20
 SESSION_TTL_SECONDS = 900
-
+# Seberapa sering `last_used` disegarkan selama stream VNC hidup.
+HEARTBEAT_SECONDS = 60
 # Worker hidup di jaringan bridge yang juga dipakai container lain, jadi
 # setiap request harus bawa shared secret yang sama dengan proxy.
 WORKER_TOKEN = os.getenv("RDP_WORKER_TOKEN", "")
@@ -305,6 +306,11 @@ async def close_session(session_id: str) -> None:
 
 
 async def reap_expired() -> None:
+    """Sapu sesi yang sudah lama tidak dipakai.
+
+    `last_used` disegarkan selama stream VNC hidup, jadi sesi yang sedang
+    dipakai user tidak ikut tersapu walau tidak ada attach baru.
+    """
     now = time.time()
     for session_id, session in list(_sessions.items()):
         if now - session.last_used > SESSION_TTL_SECONDS:
@@ -319,6 +325,16 @@ async def reap_expired() -> None:
 async def _attach(websocket, session: RdpSession) -> None:
     """Bridge WebSocket ↔ TCP x11vnc (stream VNC mentah)."""
     reader, writer = await asyncio.open_connection("127.0.0.1", session.vnc_port)
+
+    async def heartbeat() -> None:
+        # Reaper menyapu sesi yang `last_used`-nya sudah tua. Stream VNC
+        # yang sedang hidup harus terus menandainya sebagai dipakai,
+        # kalau tidak sesi user akan dibunuh di tengah kerja.
+        while True:
+            await asyncio.sleep(HEARTBEAT_SECONDS)
+            current = _sessions.get(session.session_id)
+            if current is not None:
+                current.last_used = time.time()
 
     async def ws_to_tcp() -> None:
         try:
@@ -344,7 +360,9 @@ async def _attach(websocket, session: RdpSession) -> None:
         except Exception:
             pass
 
-    await asyncio.gather(ws_to_tcp(), tcp_to_ws(), return_exceptions=True)
+    await asyncio.gather(
+        heartbeat(), ws_to_tcp(), tcp_to_ws(), return_exceptions=True
+    )
     with contextlib.suppress(Exception):
         writer.close()
 
@@ -403,6 +421,25 @@ async def delete_session(
         return JSONResponse({"error": "Token worker tidak valid."}, status_code=403)
     await close_session(session_id)
     return JSONResponse({"ok": True})
+
+
+@app.delete("/sessions-by-token/{token}")
+async def delete_session_by_token(
+    token: str, x_worker_token: str | None = Header(default=None)
+) -> JSONResponse:
+    """Tutup sesi RDP milik token sesi gateway tertentu.
+
+    Dipanggil proxy saat user menekan "Putuskan sesi" — tanpa ini sesi
+    Windows di target masih hidup sampai reaper menyapuinya.
+    """
+    if not _authorized(x_worker_token):
+        return JSONResponse({"error": "Token worker tidak valid."}, status_code=403)
+    session_id = _sessions_by_token.get(token)
+    if not session_id:
+        return JSONResponse({"ok": True, "closed": False})
+    await close_session(session_id)
+    log.info("sesi RDP dicabut: session=%s", session_id)
+    return JSONResponse({"ok": True, "closed": True})
 
 
 @app.websocket("/vnc/{session_id}")

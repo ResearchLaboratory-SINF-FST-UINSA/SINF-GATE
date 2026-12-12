@@ -207,6 +207,9 @@
       kv("Durasi", fmtDuration(Date.now() - startedAt)) +
       kv("Aktivitas", lastActivity ? fmtDuration(Date.now() - lastActivity) + " lalu" : "—") +
       kv("Sisa token", remaining > 0 ? m + ":" + s : "kedaluwarsa") +
+      kv("Batas mutlak", hardExpiresAt
+        ? fmtDuration(Math.max(0, hardExpiresAt - Date.now())) + " lagi"
+        : "—") +
       "<h3>Clipboard</h3>" +
       "<p class='hint'>Tempel isi clipboard browser ke sesi dengan " +
       "<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>. Salin teks dari sesi: " +
@@ -241,13 +244,63 @@
 
   // --------------------------------------------------------------- timer
 
-  // Token sesi punya masa berlaku pendek; hit mundur ditampilkan di papan
-  // informasi, bukan mengambil ruang di layar sesi.
-  let remaining = 15 * 60;
-  setInterval(() => {
-    if (remaining > 0) remaining--;
+  // Sesi punya dua batas: idle (digeser tiap penyegaran) dan batas
+  // mutlak (tidak pernah digeser). Countdown memakai batas idle yang
+  // nyata dari backend, bukan angka tebakan — begitu batas idle tinggal
+  // sedikit, halaman memperpanjangnya diam-diam supaya user tidak
+  // kehilangan sesi di tengah kerja.
+  let sessionExpiresAt = 0;
+  let hardExpiresAt = 0;
+  let remaining = 0;
+  let refreshTimer = null;
+
+  function refreshCountdown() {
+    const now = Date.now();
+    remaining = sessionExpiresAt > now ? Math.floor((sessionExpiresAt - now) / 1000) : 0;
     if (panelOpen) renderPanel();
-  }, 1000);
+  }
+
+  // Perpanjang sesi sebelum batas idle tercapai.
+  const REFRESH_LEAD_SECONDS = 120;
+
+  async function refreshSession() {
+    try {
+      const resp = await fetch("/api/session/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: token }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        if (data && data.error) sessionState = "GAGAL DISEGARKAN";
+        return false;
+      }
+      sessionExpiresAt = (data.expires_at || 0) * 1000;
+      hardExpiresAt = (data.hard_expires_at || 0) * 1000;
+      refreshCountdown();
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function scheduleRefresh() {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    const waitMs = Math.max(0, remaining - REFRESH_LEAD_SECONDS) * 1000;
+    refreshTimer = setTimeout(async () => {
+      const ok = await refreshSession();
+      if (ok) {
+        scheduleRefresh();
+      } else {
+        // Gagal menyegarkan: coba lagi sebentar lagi. Sesi yang benar-
+        // benar sudah mati akan ditolak backend dan ditampilkan sebagai
+        // error di panel.
+        refreshTimer = setTimeout(scheduleRefresh, 30000);
+      }
+    }, waitMs);
+  }
+
+  setInterval(refreshCountdown, 1000);
 
   // ----------------------------------------------------------------- SSH
 
@@ -388,6 +441,10 @@
       return;
     }
     meta = data;
+    sessionExpiresAt = (data.expires_at || 0) * 1000;
+    hardExpiresAt = (data.hard_expires_at || 0) * 1000;
+    refreshCountdown();
+    scheduleRefresh();
 
     const port = data.port || (data.gateway_type === "rdp" ? 3389 : 22);
     const who = (data.login_username ? data.login_username + "@" : "") + data.host + ":" + port;
@@ -549,12 +606,25 @@
     toggleDrawer(false);
     toggleFullscreen();
   });
-  $("mi-close").addEventListener("click", () => {
+  // "Putuskan sesi" harus benar-benar memutus akses: token dicabut di
+  // backend (supaya URL sesi tidak bisa dipakai siapa pun lagi) dan
+  // sesi RDP di worker ditutup (supaya sesi Windows ikut mati).
+  $("mi-close").addEventListener("click", async () => {
     toggleDrawer(false);
+    try {
+      await fetch("/api/session/close", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: token }),
+      });
+    } catch (err) {
+      // Gagal menghubungi proxy tidak boleh menahan penutupan lokal.
+    }
     if (activeWs) activeWs.close();
     if (rfb && rfb.close) rfb.close();
     setState("closed");
     setSessionState("DITUTUP");
+    toast("Sesi diputus.");
     window.close();
   });
   $("btn-panel-close").addEventListener("click", () => togglePanel(false));

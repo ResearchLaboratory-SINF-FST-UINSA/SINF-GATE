@@ -16,6 +16,8 @@ import httpx
 BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:8001").rstrip("/")
 SERVICE_TOKEN = os.getenv("GATEWAY_SERVICE_TOKEN", "")
 EXCHANGE_PATH = "/api/gateways/internal/session-exchange"
+REFRESH_PATH = "/api/gateways/internal/session-refresh"
+CLOSE_PATH = "/api/gateways/internal/session-close"
 
 # Halaman sesi butuh info target (untuk memilih adapter) sebelum membuka
 # WebSocket, dan RDP butuh target lagi saat menyiapkan sesi. Cache singkat
@@ -89,3 +91,42 @@ def _extract_detail(resp: httpx.Response) -> str:
         if isinstance(detail, str):
             return detail
     return ""
+
+
+async def _post_internal(path: str, token: str) -> dict:
+    """Kirim POST ke endpoint internal backend (dilindungi service-token)."""
+    if not SERVICE_TOKEN:
+        raise ExchangeError("Service proxy belum dikonfigurasi (GATEWAY_SERVICE_TOKEN kosong).")
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                f"{BACKEND_URL}{path}",
+                json={"token": token},
+                headers={"X-Service-Token": SERVICE_TOKEN},
+            )
+    except httpx.HTTPError as exc:
+        raise ExchangeError(f"Tidak bisa menghubungi backend: {exc}") from exc
+
+    if resp.status_code != 200:
+        detail = _extract_detail(resp)
+        raise ExchangeError(detail or f"Backend menolak (HTTP {resp.status_code}).")
+    return resp.json()
+
+
+async def refresh_session(token: str) -> dict:
+    """Perpanjang masa hidup idle sesi di backend.
+
+    Dipanggil saat halaman sesi sudah aktif dan mendekati batas idle,
+    supaya user tidak kehilangan sesi di tengah kerja.
+    """
+    return await _post_internal(REFRESH_PATH, token)
+
+
+async def close_session(token: str) -> dict:
+    """Cabut sesi di backend.
+
+    Setelah ini token tidak bisa lagi menukar kredensial — termasuk oleh
+    siapa pun yang menyimpan URL sesi.
+    """
+    return await _post_internal(CLOSE_PATH, token)

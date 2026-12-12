@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import logging
 import os
+from urllib.parse import quote
 
 import httpx
 
@@ -91,6 +92,35 @@ async def start_session(target: SessionTarget, token: str = "") -> str:
         session_id,
     )
     return session_id
+
+
+async def close_session_by_token(token: str) -> bool:
+    """Tutup sesi RDP milik token sesi gateway ini.
+
+    Dipanggil proxy saat user menekan "Putuskan sesi". Tanpa ini sesi
+    Windows di target masih hidup sampai reaper menyapuinya (15 menit),
+    dan siapa pun yang menyimpan URL sesi bisa masuk lagi.
+    """
+    if not token:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.delete(
+                f"{WORKER_URL}/sessions-by-token/{quote(token, safe='')}",
+                headers={"X-Worker-Token": WORKER_TOKEN},
+            )
+    except httpx.HTTPError as exc:
+        log.warning("gagal menutup sesi RDP di worker: %s", exc)
+        return False
+
+    if resp.status_code != 200:
+        log.warning("worker RDP menolak permintaan tutup sesi: HTTP %s", resp.status_code)
+        return False
+
+    try:
+        return bool(resp.json().get("closed"))
+    except Exception:
+        return False
 
 
 async def attach(websocket, session_id: str) -> None:
