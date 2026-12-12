@@ -1,0 +1,51 @@
+# SINF Gate — proxy Remote Gateway.
+#
+# Dijalankan sebagai service TERPISAH dari sinf-auth supaya:
+#   - secret kredensial hanya hidup di container ini,
+#   - upgrade proxy tidak menyentuh siklus deploy backend auth,
+#   - port publish terpisah (8090) tidak bentrok dengan BE/FE.
+#
+# Dua service:
+#   sinf-gate      → proxy utama (HTTP + WebSocket), network_mode: host
+#   sinf-gate-rdp  → worker klien RDP, jaringan bridge
+#
+# Kenapa dipisah: koneksi ke port RDP target dari namespace *host* menggantung
+# di tahap negosiasi X.224 (TCP connect berhasil, server tidak pernah
+# menjawab), sedangkan dari namespace *bridge* lancar. Jadi xfreerdp harus
+# hidup di bridge. Proxy tetap di host network supaya tetap terjangkau tunnel
+# Cloudflare dan backend.
+services:
+  sinf-gate:
+    build: .
+    image: sinf-gate:latest
+    container_name: sinf-gate
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      BACKEND_URL: "${BACKEND_URL:-http://127.0.0.1:8001}"
+      # Harus identik dengan GATEWAY_SERVICE_TOKEN di backend.
+      GATEWAY_SERVICE_TOKEN: "${GATEWAY_SERVICE_TOKEN:?GATEWAY_SERVICE_TOKEN wajib diisi}"
+      # Worker RDP hidup di bridge; dari host network dijangkau via loopback.
+      RDP_WORKER_URL: "${RDP_WORKER_URL:-http://127.0.0.1:8091}"
+      # Shared secret proxy → worker. Worker menolak request tanpa header ini.
+      RDP_WORKER_TOKEN: "${RDP_WORKER_TOKEN:?RDP_WORKER_TOKEN wajib diisi}"
+      LISTEN_PORT: "8090"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+
+  sinf-gate-rdp:
+    build: .
+    image: sinf-gate:latest
+    container_name: sinf-gate-rdp
+    restart: unless-stopped
+    # Jaringan bridge: dari sini negosiasi RDP ke target berjalan normal.
+    # Port hanya dipublish di loopback host supaya tidak bisa diakses dari
+    # luar; container lain di bridge yang sama tetap bisa, makanya worker
+    # memverifikasi RDP_WORKER_TOKEN.
+    ports:
+      - "127.0.0.1:${RDP_WORKER_PORT:-8091}:${RDP_WORKER_PORT:-8091}"
+    command: >
+      uvicorn app.rdp_worker:app --host 0.0.0.0 --port ${RDP_WORKER_PORT:-8091} --proxy-headers
+    environment:
+      LISTEN_PORT: "${RDP_WORKER_PORT:-8091}"
+      RDP_WORKER_TOKEN: "${RDP_WORKER_TOKEN:?RDP_WORKER_TOKEN wajib diisi}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"

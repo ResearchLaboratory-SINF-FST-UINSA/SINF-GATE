@@ -1,0 +1,143 @@
+# SINF Gate — proxy Remote Gateway
+
+Service terpisah dari **SINF One Gate Auth** (`sinf-auth`). Tugasnya satu:
+menerima token sesi dari browser, menukarnya dengan kredensial (di backend),
+lalu membuka koneksi ke target milik user dan menyalakan sesinya di browser.
+
+```
+Browser (sinflab.my.id)
+  │  POST /api/gateways/{id}/session  → backend → token 15 menit
+  ▼
+https://gw.sinflab.my.id/session/<token>
+  │  tunnel Cloudflare
+  ▼
+SINF Gate (port 8090, host network)
+  │  POST /api/gateways/internal/session-exchange  (X-Service-Token)
+  │  → secret + host + username
+  ├──► SSH shell ke target  ──► xterm.js di browser
+  └──► POST /sessions ke worker ──► xfreerdp3 → target RDP
+                                     Xvfb ← x11vnc ──► noVNC di browser
+```
+
+## Aturan main
+
+- **Secret tidak pernah sampai ke browser.** Minta hanya ke backend lewat
+  endpoint internal yang dilindungi `X-Service-Token`.
+- **Token sesi berumur pendek** (default 15 menit) dan mati otomatis begitu
+  kredensial dirotasi (backend menolak token dengan `cv` yang tidak cocok).
+- **Proxy tidak pegang database.** Satu-satunya sumber kebenaran tetap
+  backend SINF One Gate.
+
+## Dua service, dua jaringan
+
+| Service | Jaringan | Tugas |
+|---|---|---|
+| `sinf-gate` | `network_mode: host` | tukar token,SSH adapter, relay VNC ke browser |
+| `sinf-gate-rdp` | bridge | menjalankan `xfreerdp3` + Xvfb + x11vnc |
+
+Pembagian ini bukan pilihan gaya: **koneksi ke port RDP target dari
+namespace host menggantung di tahap negosiasi X.224** (TCP connect berhasil,
+tapi server tidak pernah menjawab), sedangkan dari namespace bridge lancar.
+Jadi yang menjalankan `xfreerdp` harus hidup di bridge, sementara proxy utama
+tetap di host network supaya tetap menerima trafik dari tunnel Cloudflare.
+
+Proxy dan worker bicara lewat loopback host (`127.0.0.1:8091`) dengan header
+`X-Worker-Token`. Worker RDP adalah satu-satunya sumber kebenaran tentang
+sesi yang hidup — proxy tidak menyimpan peta sesinya sendiri, sehingga restart
+proxy tidak membuat sesi yang masih hidup menjadi tidak terjangkau.
+
+## Menjalankan
+
+```bash
+cd /home/sinf10/deploy/prod/sinf-gate
+cp .env.example .env   # isi GATEWAY_SERVICE_TOKEN & RDP_WORKER_TOKEN
+docker compose up -d --build
+curl -fsS http://127.0.0.1:8090/healthz   # proxy
+curl -fsS http://127.0.0.1:8091/healthz   # worker RDP
+```
+
+Env:
+
+| Variabel | Default | Keterangan |
+|---|---|---|
+| `BACKEND_URL` | `http://127.0.0.1:8001` | backend SINF One Gate |
+| `GATEWAY_SERVICE_TOKEN` | — | **wajib**, sama dengan nilai di backend |
+| `RDP_WORKER_URL` | `http://127.0.0.1:8091` | worker RDP |
+| `RDP_WORKER_TOKEN` | — | **wajib**, shared secret proxy ↔ worker |
+| `RDP_WORKER_PORT` | `8091` | port worker RDP |
+| `LISTEN_PORT` | `8090` | port HTTP service proxy |
+| `LOG_LEVEL` | `INFO` | |
+
+## Endpoint
+
+| Method | Path | Keterangan |
+|---|---|---|
+| GET | `/healthz` | health check |
+| GET | `/` | info service |
+| GET | `/api/session-meta?token=` | metadata target (tanpa secret) |
+| GET | `/session/{token}` | halaman sesi |
+| POST | `/api/rdp/start` | siapkan sesi RDP di worker |
+| WS | `/ws/{token}` | bridge input/output terminal ↔ shell SSH |
+| WS | `/vnc/{session_id}` | bridge stream VNC mentah ↔ browser |
+
+## Adapter per tipe gateway
+
+- **SSH** — `app/ssh_bridge.py` (`asyncssh`), web terminal xterm.js.
+- **RDP** — `app/rdp_worker.py` (Xvfb + xfreerdp3 + x11vnc), dirender noVNC.
+
+Tipe `db`, `compute`, `containers`, `storage`, `tunnel` dijawab dengan pesan
+"adapter belum tersedia". Menambah tipe baru = menulis adapter baru di `app/`
+yang mengembalikan stream ke browser.
+
+## Sesi RDP
+
+- `xfreerdp3` membaca kredensial dari **stdin**, bukan argumen proses
+  (argumen bisa dibaca siapa pun yang bisa melihat `/proc`). Dengan `/u:`
+  sudah diisi, FreeRDP membaca sisanya dari stdin dalam urutan **domain lalu
+  password**. Flag boolean FreeRDP 3 memakai sintaks `+opsi`.
+- `/auth-pkg-list:!kerberos` memaksa NTLM; tanpa itu FreeRDP mencoba
+  Kerberos lebih dulu dan gagal (tidak ada KDC di jaringan lab).
+- Clipboard dua arah: FreeRDP (`+clipboard`) ↔ selektor X `CLIPBOARD` ↔
+  x11vnc ↔ noVNC. x11vnc dijalankan dengan `-noprimary -nosetprimary` supaya
+  selektor `PRIMARY` tidak menimpa isi clipboard RDP dengan string kosong.
+
+## Antarmuka
+
+Halaman sesi tanpa branding: konten memenuhi layar, satu tombol menu
+melayang di pojok (bisa **diseret** ke posisi mana saja; klik ganda
+mengembalikannya ke pojok kanan atas, posisi disimpan di `localStorage`).
+Semua informasi detail — koneksi, sesi, clipboard, pintasan — ada di
+**Papan informasi**, yang dibuka dari menu tersebut.
+
+Pintasan: `Ctrl+Shift+V` tempel, `Ctrl+Shift+C` salin, `Ctrl+Shift+F` layar
+penuh, `Ctrl +/-/0` ukuran font, `?` daftar pintasan, `Esc` menutup.
+
+## Catatan jaringan
+
+Proxy **harus** jalan dengan `network_mode: host`:
+
+- Dari container berjaringan bridge, IP host sendiri (75.75.75.200) di-drop
+  firewall → proxy tak bisa menjangkau backend, dan tunnel (juga bridge)
+  tak bisa menjangkau proxy (Cloudflare balas 502).
+- Dengan host network: backend dijangkau `127.0.0.1:8001`, tunnel menjangkau
+  `75.75.75.200:8090`.
+
+Worker RDP justru **harus** di bridge (lihat di atas).
+
+## Aset statis & cache
+
+Halaman sesi berubah sering, jadi aset statis disajikan dengan
+`Cache-Control: no-store` dan URL-nya diberi `?v=<hash isi file>`. Tanpa itu,
+Cloudflare menahan CSS versi lama beberapa jam dan tampilan jadi berantakan
+(ikon tanpa ukuran, panel meleset) walau HTML-nya sudah baru.
+
+## Cloudflare
+
+Published application di dashboard Cloudflare:
+
+- Subdomain: `gw`, Domain: `sinflab.my.id`, Type: `HTTP`,
+  URL: `http://75.75.75.200:8090`.
+
+Sertifikat TLS Cloudflare otomatis (mode Full/Strict). Halaman sesi
+disajikan dari origin `gw.sinflab.my.id` sendiri, jadi tidak ada masalah
+CORS lintas origin.
