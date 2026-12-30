@@ -50,7 +50,7 @@ proxy tidak membuat sesi yang masih hidup menjadi tidak terjangkau.
 
 ```bash
 cd /home/sinf10/deploy/prod/sinf-gate
-cp .env.example .env   # isi GATEWAY_SERVICE_TOKEN & RDP_WORKER_TOKEN
+cp .env.example .env   # isi GATEWAY_SERVICE_TOKEN, RDP_WORKER_TOKEN, BACKEND_URL, LISTEN_PORT, RDP_WORKER_PORT
 docker compose up -d --build
 curl -fsS http://127.0.0.1:8090/healthz   # proxy
 curl -fsS http://127.0.0.1:8091/healthz   # worker RDP
@@ -58,15 +58,34 @@ curl -fsS http://127.0.0.1:8091/healthz   # worker RDP
 
 Env:
 
-| Variabel | Default | Keterangan |
-|---|---|---|
-| `BACKEND_URL` | `http://127.0.0.1:8001` | backend SINF One Gate |
-| `GATEWAY_SERVICE_TOKEN` | — | **wajib**, sama dengan nilai di backend |
-| `RDP_WORKER_URL` | `http://127.0.0.1:8091` | worker RDP |
-| `RDP_WORKER_TOKEN` | — | **wajib**, shared secret proxy ↔ worker |
-| `RDP_WORKER_PORT` | `8091` | port worker RDP |
-| `LISTEN_PORT` | `8090` | port HTTP service proxy |
-| `LOG_LEVEL` | `INFO` | |
+| Variabel | Wajib | Default | Keterangan |
+|---|---|---|---|
+| `BACKEND_URL` | ya | — | backend SINF One Gate (host + port publish-nya) |
+| `GATEWAY_SERVICE_TOKEN` | ya | — | **wajib**, sama dengan nilai di backend |
+| `RDP_WORKER_TOKEN` | ya | — | **wajib**, shared secret proxy ↔ worker |
+| `LISTEN_PORT` | ya | — | port HTTP service proxy |
+| `RDP_WORKER_PORT` | ya | — | port worker RDP |
+| `RDP_WORKER_URL` | tidak | `http://127.0.0.1:${RDP_WORKER_PORT}` | worker RDP |
+| `LOG_LEVEL` | tidak | `INFO` | |
+
+> **Semua port ada di `.env`** — compose tidak punya default port lagi. Kalau
+> env file lupa diisi, compose menolak dengan pesan jelas
+> (`LISTEN_PORT wajib diisi`), bukan diam-diam bind port yang salah.
+
+## Deploy di Portainer
+
+Image dibangun GitHub Actions (`.github/workflows/build.yml`) lalu ditarik dari
+`ghcr.io/researchlaboratory-sinf-fst-uinsa/sinf-gate` (tag `latest` / `dev` /
+`sha-<commit>`).
+
+1. Registry → add `ghcr.io` (PAT scope `read:packages`).
+2. Stacks → Add stack → upload `docker-compose.portainer.yml`.
+3. Environment variables → tempel isi `portainer.env.example`.
+4. Deploy.
+
+`GATEWAY_SERVICE_TOKEN` di stack ini **harus sama** dengan
+`GATEWAY_SERVICE_TOKEN` di stack sinf-auth (backend), kalau tidak tukar token
+ditolak.
 
 ## Endpoint
 

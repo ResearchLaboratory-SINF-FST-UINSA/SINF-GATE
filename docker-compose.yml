@@ -14,6 +14,11 @@
 # menjawab), sedangkan dari namespace *bridge* lancar. Jadi xfreerdp harus
 # hidup di bridge. Proxy tetap di host network supaya tetap terjangkau tunnel
 # Cloudflare dan backend.
+#
+# SEMUA port berasal dari env file — tidak ada angka port di file ini:
+#   LISTEN_PORT     → port proxy utama di host (8090)
+#   RDP_WORKER_PORT → port worker RDP di host (8091)
+#   BACKEND_URL     → base URL backend (host + port publish-nya)
 services:
   sinf-gate:
     build: .
@@ -22,14 +27,16 @@ services:
     restart: unless-stopped
     network_mode: host
     environment:
-      BACKEND_URL: "${BACKEND_URL:-http://127.0.0.1:8001}"
+      BACKEND_URL: "${BACKEND_URL:?BACKEND_URL wajib diisi}"
       # Harus identik dengan GATEWAY_SERVICE_TOKEN di backend.
       GATEWAY_SERVICE_TOKEN: "${GATEWAY_SERVICE_TOKEN:?GATEWAY_SERVICE_TOKEN wajib diisi}"
       # Worker RDP hidup di bridge; dari host network dijangkau via loopback.
-      RDP_WORKER_URL: "${RDP_WORKER_URL:-http://127.0.0.1:8091}"
+      # URL-nya diturunkan dari RDP_WORKER_PORT supaya tidak ada port yang
+      # ditulis dua kali di tempat berbeda.
+      RDP_WORKER_URL: "${RDP_WORKER_URL:-http://127.0.0.1:${RDP_WORKER_PORT:?RDP_WORKER_PORT wajib diisi}}"
       # Shared secret proxy → worker. Worker menolak request tanpa header ini.
       RDP_WORKER_TOKEN: "${RDP_WORKER_TOKEN:?RDP_WORKER_TOKEN wajib diisi}"
-      LISTEN_PORT: "8090"
+      LISTEN_PORT: "${LISTEN_PORT:?LISTEN_PORT wajib diisi}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
 
   sinf-gate-rdp:
@@ -42,10 +49,10 @@ services:
     # luar; container lain di bridge yang sama tetap bisa, makanya worker
     # memverifikasi RDP_WORKER_TOKEN.
     ports:
-      - "127.0.0.1:${RDP_WORKER_PORT:-8091}:${RDP_WORKER_PORT:-8091}"
+      - "127.0.0.1:${RDP_WORKER_PORT:?RDP_WORKER_PORT wajib diisi}:${RDP_WORKER_PORT:?RDP_WORKER_PORT wajib diisi}"
     command: >
-      uvicorn app.rdp_worker:app --host 0.0.0.0 --port ${RDP_WORKER_PORT:-8091} --proxy-headers
+      uvicorn app.rdp_worker:app --host 0.0.0.0 --port ${RDP_WORKER_PORT:?RDP_WORKER_PORT wajib diisi} --proxy-headers
     environment:
-      LISTEN_PORT: "${RDP_WORKER_PORT:-8091}"
+      LISTEN_PORT: "${RDP_WORKER_PORT:?RDP_WORKER_PORT wajib diisi}"
       RDP_WORKER_TOKEN: "${RDP_WORKER_TOKEN:?RDP_WORKER_TOKEN wajib diisi}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
