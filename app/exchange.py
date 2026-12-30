@@ -15,9 +15,12 @@ import httpx
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:8001").rstrip("/")
 SERVICE_TOKEN = os.getenv("GATEWAY_SERVICE_TOKEN", "")
-EXCHANGE_PATH = "/api/gateways/internal/session-exchange"
-REFRESH_PATH = "/api/gateways/internal/session-refresh"
-CLOSE_PATH = "/api/gateways/internal/session-close"
+# Prefix route API backend — harus sama dengan API_PREFIX di backend
+# (sinf-auth), kalau tidak tukar token akan 404.
+API_PREFIX = os.getenv("API_PREFIX", "/api").rstrip("/") or "/api"
+EXCHANGE_PATH = f"{API_PREFIX}/gateways/internal/session-exchange"
+REFRESH_PATH = f"{API_PREFIX}/gateways/internal/session-refresh"
+CLOSE_PATH = f"{API_PREFIX}/gateways/internal/session-close"
 
 # Halaman sesi butuh info target (untuk memilih adapter) sebelum membuka
 # WebSocket, dan RDP butuh target lagi saat menyiapkan sesi. Cache singkat

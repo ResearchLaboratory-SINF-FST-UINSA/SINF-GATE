@@ -61,6 +61,7 @@ Env:
 | Variabel | Wajib | Default | Keterangan |
 |---|---|---|---|
 | `BACKEND_URL` | ya | — | backend SINF One Gate (host + port publish-nya) |
+| `API_PREFIX` | ya | — | prefix route API backend, **harus sama** dengan `API_PREFIX` di stack sinf-auth |
 | `GATEWAY_SERVICE_TOKEN` | ya | — | **wajib**, sama dengan nilai di backend |
 | `RDP_WORKER_TOKEN` | ya | — | **wajib**, shared secret proxy ↔ worker |
 | `LISTEN_PORT` | ya | — | port HTTP service proxy |
@@ -71,6 +72,11 @@ Env:
 > **Semua port ada di `.env`** — compose tidak punya default port lagi. Kalau
 > env file lupa diisi, compose menolak dengan pesan jelas
 > (`LISTEN_PORT wajib diisi`), bukan diam-diam bind port yang salah.
+
+> **`API_PREFIX` harus sama persis dengan stack sinf-auth.** Gate memanggil
+> backend di `{API_PREFIX}/gateways/internal/session-exchange` (dan
+> `session-refresh` / `session-close`). Kalau prefixnya beda, tukar token
+> akan 404.
 
 ## Deploy di Portainer
 
