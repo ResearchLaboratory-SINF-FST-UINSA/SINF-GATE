@@ -1,0 +1,47 @@
+# =============================================================================
+# docker-compose.portainer.yml — SINF Gate untuk stack Portainer
+# -----------------------------------------------------------------------------
+# Sama dengan `docker-compose.yml`, tapi image diambil dari GHCR (dibuild
+# GitHub Actions) dan TIDAK ada `build:` — Portainer tidak bisa build image.
+#
+# Cara pakai:
+#   1. Registry → add ghcr.io (PAT scope read:packages) → paket private
+#   2. Stacks → Add stack → upload file INI
+#   3. Environment variables → tempel isi `portainer.env`
+#   4. Deploy
+#
+# Tag image pakai env IMAGE_TAG:
+#   - `latest`      → branch main
+#   - `dev`         → branch dev
+#   - `sha-<commit>` → tag immutable per commit (paling aman, untuk rollback)
+# =============================================================================
+
+services:
+  sinf-gate:
+    image: ghcr.io/${IMAGE_NAMESPACE:-researchlaboratory-sinf-fst-uinsa}/sinf-gate:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    # Host network: proxy perlu dijangkau tunnel Cloudflare di host, dan
+    # worker RDP di bridge dijangkau via loopback host.
+    network_mode: host
+    environment:
+      BACKEND_URL: "${BACKEND_URL:-http://127.0.0.1:8001}"
+      # Harus identik dengan GATEWAY_SERVICE_TOKEN di backend.
+      GATEWAY_SERVICE_TOKEN: "${GATEWAY_SERVICE_TOKEN:?GATEWAY_SERVICE_TOKEN wajib diisi}"
+      RDP_WORKER_URL: "${RDP_WORKER_URL:-http://127.0.0.1:8091}"
+      RDP_WORKER_TOKEN: "${RDP_WORKER_TOKEN:?RDP_WORKER_TOKEN wajib diisi}"
+      LISTEN_PORT: "${LISTEN_PORT:-8090}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+
+  sinf-gate-rdp:
+    image: ghcr.io/${IMAGE_NAMESPACE:-researchlaboratory-sinf-fst-uinsa}/sinf-gate:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    # Jaringan bridge: dari sini negosiasi RDP ke target berjalan normal.
+    # Port hanya dipublish di loopback host supaya tidak bisa diakses dari luar.
+    ports:
+      - "127.0.0.1:${RDP_WORKER_PORT:-8091}:${RDP_WORKER_PORT:-8091}"
+    command: >
+      uvicorn app.rdp_worker:app --host 0.0.0.0 --port ${RDP_WORKER_PORT:-8091} --proxy-headers
+    environment:
+      LISTEN_PORT: "${RDP_WORKER_PORT:-8091}"
+      RDP_WORKER_TOKEN: "${RDP_WORKER_TOKEN:?RDP_WORKER_TOKEN wajib diisi}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
