@@ -141,3 +141,4 @@ Published application di dashboard Cloudflare:
 Sertifikat TLS Cloudflare otomatis (mode Full/Strict). Halaman sesi
 disajikan dari origin `gw.sinflab.my.id` sendiri, jadi tidak ada masalah
 CORS lintas origin.
+# SINF-GATE
