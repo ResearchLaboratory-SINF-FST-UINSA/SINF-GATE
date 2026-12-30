@@ -60,7 +60,7 @@ Env:
 
 | Variabel | Wajib | Default | Keterangan |
 |---|---|---|---|
-| `BACKEND_URL` | ya | — | backend SINF One Gate (host + port publish-nya) |
+| `BACKEND_URL` | ya | — | backend SINF One Gate. **Pakai `127.0.0.1` kalau satu host** — lihat catatan hairpin di bawah |
 | `API_PREFIX` | ya | — | prefix route API backend, **harus sama** dengan `API_PREFIX` di stack sinf-auth |
 | `GATEWAY_SERVICE_TOKEN` | ya | — | **wajib**, sama dengan nilai di backend |
 | `RDP_WORKER_TOKEN` | ya | — | **wajib**, shared secret proxy ↔ worker |
@@ -78,6 +78,13 @@ Env:
 > `session-refresh` / `session-close`). Kalau prefixnya beda, tukar token
 > akan 404.
 
+> **`BACKEND_URL` jangan pakai IP publik host kalau satu host.** Service
+> `sinf-gate` jalan dengan `network_mode: host`, jadi request-nya keluar dari
+> host network namespace. Kalau tujuannya IP publik host sendiri, paketnya
+> masuk ke hairpin NAT dan biasanya diblokir (timeout). Pakai
+> `http://127.0.0.1:<port>` — tidak lewat hairpin, selalu aman.
+> Kalau backend ada di host lain, IP/host host itu boleh.
+
 ## Deploy di Portainer
 
 Image dibangun GitHub Actions (`.github/workflows/build.yml`) lalu ditarik dari
@@ -88,6 +95,18 @@ Image dibangun GitHub Actions (`.github/workflows/build.yml`) lalu ditarik dari
 2. Stacks → Add stack → upload `docker-compose.portainer.yml`.
 3. Environment variables → tempel isi `portainer.env.example`.
 4. Deploy.
+
+> **Upload `docker-compose.portainer.yml`, BUKAN `docker-compose.yml`.**
+> `docker-compose.yml` itu untuk jalankan lokal (`docker compose up`) dan punya
+> `build:`. Kalau yang ke-upload file itu, Portainer mencoba build image dan
+> gagal dengan:
+>
+> ```
+> compose build operation failed: listing workers for Build:
+> failed to list workers: Unavailable: connection error: ...
+> ```
+>
+> Portainer tidak bisa build image — image harus ditarik dari GHCR.
 
 `GATEWAY_SERVICE_TOKEN` di stack ini **harus sama** dengan
 `GATEWAY_SERVICE_TOKEN` di stack sinf-auth (backend), kalau tidak tukar token

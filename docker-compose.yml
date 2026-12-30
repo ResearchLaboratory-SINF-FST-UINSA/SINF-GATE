@@ -19,6 +19,17 @@
 #   LISTEN_PORT     → port proxy utama di host (8090)
 #   RDP_WORKER_PORT → port worker RDP di host (8091)
 #   BACKEND_URL     → base URL backend (host + port publish-nya)
+#
+# =============================================================
+# JANGAN upload file ini ke Portainer.
+# File ini punya `build:` → Portainer akan mencoba build image, dan
+# build-nya gagal (Portainer tidak punya BuildKit worker yang bisa
+#简章; errornya "compose build operation failed: listing workers
+# for Build").
+#
+# Untuk Portainer, upload `docker-compose.portainer.yml` — file itu
+# tanpa `build:`, image ditarik dari GHCR.
+# =============================================================
 services:
   sinf-gate:
     build: .
