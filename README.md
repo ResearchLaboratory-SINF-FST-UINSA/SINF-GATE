@@ -112,6 +112,67 @@ Image dibangun GitHub Actions (`.github/workflows/build.yml`) lalu ditarik dari
 `GATEWAY_SERVICE_TOKEN` di stack sinf-auth (backend), kalau tidak tukar token
 ditolak.
 
+## Deploy tanpa Portainer (`docker run`)
+
+Kalau Portainer tidak bisa dipakai (mis. image belum ada di registry lokal,
+atau build worker bermasalah), pakai skrip `deploy-gate.sh`. Skrip ini
+menjalankan dua container persis seperti compose, tapi tanpa Docker Compose.
+
+Di VM baru:
+
+```bash
+# 1. Ambil skrip + template env
+curl -fsSL -o deploy-gate.sh \
+  https://raw.githubusercontent.com/ResearchLaboratory-SINF-FST-UINSA/SINF-GATE/main/deploy-gate.sh
+curl -fsSL -o .env \
+  https://raw.githubusercontent.com/ResearchLaboratory-SINF-FST-UINSA/SINF-GATE/main/.env.example
+
+# 2. Isi .env (WAJIB: GATEWAY_SERVICE_TOKEN, RDP_WORKER_TOKEN, BACKEND_URL)
+nano .env
+
+# 3. Jalankan
+chmod +x deploy-gate.sh
+./deploy-gate.sh
+```
+
+Skrip akan: pull image dari GHCR → jalankan worker RDP (bridge, publish
+loopback) → jalankan proxy utama (host network) → tunggu health check →
+cetak status.
+
+Perintah manual bila perlu:
+
+```bash
+# Worker RDP (bridge, hanya loopback host)
+docker run -d --name sinf-gate-rdp --restart unless-stopped \
+  -p 127.0.0.1:8091:8091 \
+  -e LISTEN_PORT=8091 -e RDP_WORKER_TOKEN=<TOKEN> \
+  ghcr.io/researchlaboratory-sinf-fst-uinsa/sinf-gate:latest \
+  uvicorn app.rdp_worker:app --host 0.0.0.0 --port 8091 --proxy-headers
+
+# Proxy utama (host network)
+docker run -d --name sinf-gate --restart unless-stopped --network host \
+  -e BACKEND_URL=http://127.0.0.1:8002 \
+  -e API_PREFIX=/api \
+  -e GATEWAY_SERVICE_TOKEN=<TOKEN> \
+  -e RDP_WORKER_TOKEN=<TOKEN> \
+  -e RDP_WORKER_URL=http://127.0.0.1:8091 \
+  -e LISTEN_PORT=8090 \
+  ghcr.io/researchlaboratory-sinf-fst-uinsa/sinf-gate:latest
+```
+
+Cek:
+
+```bash
+curl -fsS http://127.0.0.1:8090/healthz   # proxy
+curl -fsS http://127.0.0.1:8091/healthz   # worker
+docker logs -f sinf-gate
+```
+
+> **Host yang sama?** Pakai `BACKEND_URL=http://127.0.0.1:<port>`. Proxy jalan
+> dengan `--network host`, jadi akses ke IP publik host sendiri masuk hairpin
+> NAT yang diblokir (timeout). Kalau backend ada di host lain, pakai IP host
+> itu — tidak ada hairpin.
+
 ## Endpoint
 
 | Method | Path | Keterangan |
